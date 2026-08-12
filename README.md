@@ -17,10 +17,10 @@ An embedded safety and monitoring system designed to detect fire hazards inside 
 ## Hardware & PCB Design
 
 ### Circuit Schematic
-![Schematic](docs/Fire_Prevention_System_Schematic.png)
+![Schematic](Docs/Fire_Prevention_System_Schematic.png)
 
 ### Board Layout
-![PCB Layout](docs/Fire_Prevention_System_PCB.png)
+![PCB Layout](Docs/Fire_Prevention_System_PCB.png)
 
 ---
 
