@@ -72,10 +72,12 @@ A colour-order detail matters here as well: `fmt2rgb888()` returns pixels in BGR
 | Confidence threshold | 0.35 |
 | Dataset | 455 images: 200 with flames, 255 background (my own photos inside the laser cutter plus public flame images) |
 | Split | 406 train (180 flame / 226 background), 49 test (20 flame / 29 background) |
-| Result | 94% recall on the held-out test set (Edge Impulse FOMO metric, counted per flame object) |
+| Result (int8 model, held-out test set) | Recall 0.94 · Precision 0.74 · F1 0.83 · Accuracy 81.82% (Edge Impulse FOMO metrics, counted per flame object, non-background class) |
 | In service | No false trips in almost a year of use on the laser cutter |
 
-The test set is small (49 images), so these numbers are indicative rather than definitive. The thermal confirmation and the 2-of-6 frame vote are there partly to make up for this in real use.
+The test set is small (49 images), so these numbers are indicative rather than definitive. The model is tuned towards recall: a missed fire is far worse than a false detection. The lower precision (0.74) is what the 2-of-6 frame vote and the thermal confirmation are there to absorb, and in real use they have kept the system free of false trips.
+
+**Data collection.** Flame samples were collected with a lighter inside the enclosure as a safe stand-in for a real fire. Flames were also produced with the laser cutter itself, so the dataset contains real applied examples of what the system has to catch, not only lighter flames. Public flame images were added on top of these.
 
 **Sample training/test images** (320×240 frames from the OV2640, see [`dataset_samples/`](dataset_samples)):
 
