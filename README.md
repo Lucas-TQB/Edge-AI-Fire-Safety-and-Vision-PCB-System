@@ -75,12 +75,12 @@ A colour-order detail matters here as well: `fmt2rgb888()` returns pixels in BGR
 
 **What I did vs. what Edge Impulse provided**
 
-- **My work:** data collection and labelling, training configuration, all firmware in `src/` and `Include/` (camera pipeline, BGR→RGB fix, sensor fusion, relay interlock, alerts, robustness features), and the PCB design in `Eagle/`.
+- **My work:** data collection and labelling, training configuration, all firmware in `src/` and `include/` (camera pipeline, BGR→RGB fix, sensor fusion, relay interlock, alerts, robustness features), and the PCB design in `Eagle/`.
 - **Edge Impulse:** the FOMO architecture and the inference SDK.
 
-### About `Lib/Fire_Detection_Inferencing`
+### About `lib/Fire_Detection_Inferencing`
 
-This folder is the **exported Edge Impulse Arduino library**. It is generated code (model weights in `tflite-model/`, `model-parameters/model_metadata.h`, `model-parameters/model_variables.h`, and the `edge-impulse-sdk`). It is included only so the firmware builds. It is © Edge Impulse Inc. and covered by the Edge Impulse terms of service in its file headers, not by this repository's code. Everything outside `Lib/` is my own code.
+This folder is the **exported Edge Impulse Arduino library**. It is generated code (model weights in `tflite-model/`, `model-parameters/model_metadata.h`, `model-parameters/model_variables.h`, and the `edge-impulse-sdk`). It is included only so the firmware builds. It is © Edge Impulse Inc. and covered by the Edge Impulse terms of service in its file headers, not by this repository's code. Everything outside `lib/` is my own code.
 
 ---
 
@@ -91,24 +91,16 @@ This folder is the **exported Edge Impulse Arduino library**. It is generated co
 - Required Libraries:
   - `Adafruit_MLX90640`
   - `ArduinoOTA` and `HTTPClient` (bundled with the ESP32 Arduino core)
-  - The Edge Impulse library in `Lib/Fire_Detection_Inferencing`
+  - The Edge Impulse library in `lib/Fire_Detection_Inferencing`
 
 Before flashing, replace the placeholder Wi-Fi, OTA and Pushover credentials at the top of `src/main.cpp`.
 
-### PlatformIO Configuration (`platformio.ini`)
+### Build and flash
 
-```ini
-[env:seeed_xiao_esp32s3]
-platform = espressif32
-board = seeed_xiao_esp32s3
-framework = arduino
-monitor_speed = 115200
-board_build.arduino.memory_type = qio_qspi
-board_build.f_flash = 80000000L
-board_build.psram_type = qio
-build_flags = 
-    -DBOARD_HAS_PSRAM
-    -DCORE_DEBUG_LEVEL=1
-lib_deps =
-    adafruit/Adafruit MLX90640
+The repository is a ready-to-build PlatformIO project; the configuration is in [`platformio.ini`](platformio.ini) (XIAO ESP32-S3 with PSRAM enabled, `Adafruit MLX90640` pulled in through `lib_deps`).
+
+```sh
+pio run                 # build
+pio run -t upload       # flash over USB
+pio device monitor      # serial monitor at 115200 baud
 ```
