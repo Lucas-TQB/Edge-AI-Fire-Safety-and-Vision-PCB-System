@@ -1,13 +1,13 @@
 # Real-Time Laser Cutter Fire Prevention System 
 
-An embedded safety and monitoring system designed to detect fire hazards inside industrial/lab laser cutter enclosures. The system uses dual vision modalities—optical vision via an Edge Impulse FOMO AI model linked to the Seeed Studio XIAO ESP32-S3 Sense camera module and thermal array sensing via an MLX90640—to trigger hardware emergency stops and push alerts before catastrophic fire damage occurs.
+An embedded system that watches the inside of a laser cutter for fire. It combines a camera running an Edge Impulse FOMO model on a Seeed Studio XIAO ESP32-S3 Sense with an MLX90640 thermal sensor. When both agree there is a flame, it opens the machine's emergency stop and sends a push alert to staff phones, so a small fire is stopped before it spreads.
 
 ---
 
 ## Hardware Architecture
 
 - **Microcontroller and Vision Module:** Seeed Studio XIAO ESP32-S3 Sense (Integrated OV2640 camera and PSRAM)
-- **Thermal Infrared Sensor:** Pimoroni PIM366 MLX90640 Thermal Camera module ($32 \times 24$ array via I2C)
+- **Thermal Infrared Sensor:** Pimoroni PIM366 MLX90640 Thermal Camera module (32×24 array via I2C)
 - **Actuation & Safety Interlock:** Optocoupler driving an industrial safety relay (`RF1V-4A2BLD1-D24`) connected to the laser machine's emergency stop circuit (`PREVENTA S11/S12`)
 - **Status Indicators:** RGB LED array for real-time system state feedback
 - **Custom PCB:** Designed in EAGLE with onboard 24V DC to 5V DC step-down regulator (`OKI-78SR-5/1.5-W36H-C`)
@@ -29,13 +29,13 @@ An embedded safety and monitoring system designed to detect fire hazards inside 
 1. **Dual-Confirmation Detection Algorithm (sensor fusion):**
    - **FOMO Edge AI Detection:** Runs on-device visual detection (`240x240` input frame) trained using Edge Impulse.
    - **Thermal Array Thresholding:** Evaluates the hottest MLX90640 pixel against a configured threshold.
-   - The safety mechanism triggers only when both visual flame cues ($2+$ detections in a $6$-frame moving window) and the thermal threshold ($> 90\,^\circ\text{C}$) are violated. See [Design choice: why sensor fusion](#design-choice-why-sensor-fusion).
+   - The safety mechanism triggers only when both visual flame cues (2+ detections in a 6-frame moving window) and the thermal threshold (> 90 °C) are violated. See [Design choice: why sensor fusion](#design-choice-why-sensor-fusion).
 
-2. **Industrial Interlock & Safety Response:**
+2. **Safety interlock and alerts:**
    - Instantly actuates an optocoupler-driven safety relay to cut laser machine power upon alarm.
    - Triggers Pushover API HTTP alerts (`priority=2` emergency siren mode) directly over Wi-Fi to the employees' phones.
 
-3. **Remote Diagnostics & Robustness:**
+3. **Remote diagnostics and fault handling:**
    - Built-in Netcat log server streaming real-time status diagnostics over TCP.
    - ArduinoOTA support for over-the-air firmware updates, with a 15 s OTA grace window after boot before the camera/AI workload starts (so a bad build can always be re-flashed).
    - FreeRTOS mutex guarding access to the camera driver.
@@ -70,8 +70,18 @@ A colour-order detail matters here as well: `fmt2rgb888()` returns pixels in BGR
 | Output | 30 × 30 grid (1/8 of input resolution), one centroid per active cell |
 | Quantization | **int8**-quantized, compiled with the EON compiler (`tflite_learn_882615_7_compiled.cpp`) |
 | Confidence threshold | 0.35 |
-| Dataset | My own photos taken inside the laser machine, plus public flame images |
-| Result | **94% recall** on the held-out test set |
+| Dataset | 455 images: 200 with flames, 255 background (my own photos inside the laser cutter plus public flame images) |
+| Split | 406 train (180 flame / 226 background), 49 test (20 flame / 29 background) |
+| Result | 94% recall on the held-out test set (Edge Impulse FOMO metric, counted per flame object) |
+| In service | No false trips in almost a year of use on the laser cutter |
+
+The test set is small (49 images), so these numbers are indicative rather than definitive. The thermal confirmation and the 2-of-6 frame vote are there partly to make up for this in real use.
+
+**Sample training/test images** (320×240 frames from the OV2640, see [`dataset_samples/`](dataset_samples)):
+
+| | | | |
+|---|---|---|---|
+| ![Lighter flame, close-up](dataset_samples/flame_lighter_closeup.jpg) | ![Lighter flame inside the cutter](dataset_samples/flame_lighter_inside_cutter.jpg) | ![Flame on the laser bed](dataset_samples/flame_laser_bed.jpg) | ![Flame near the cutting head](dataset_samples/flame_laser_cutting_head.jpg) |
 
 **What I did vs. what Edge Impulse provided**
 
