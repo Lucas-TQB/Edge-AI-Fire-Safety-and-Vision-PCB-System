@@ -9,7 +9,7 @@ An embedded system that watches the inside of a laser cutter for fire. It combin
 - **Microcontroller and Vision Module:** Seeed Studio XIAO ESP32-S3 Sense (Integrated OV2640 camera and PSRAM)
 - **Thermal Infrared Sensor:** Pimoroni PIM366 MLX90640 Thermal Camera module (32×24 array via I2C)
 - **Actuation & Safety Interlock:** Optocoupler driving an industrial safety relay (`RF1V-4A2BLD1-D24`) connected to the laser machine's emergency stop circuit (`PREVENTA S11/S12`)
-- **Status Indicators:** RGB LED array for real-time system state feedback
+- **Status Indicators:** status LEDs (red, green, blue) for real-time system state feedback
 - **Custom PCB:** Designed in EAGLE with onboard 24V DC to 5V DC step-down regulator (`OKI-78SR-5/1.5-W36H-C`)
 
 ---
@@ -32,7 +32,7 @@ An embedded system that watches the inside of a laser cutter for fire. It combin
    - The safety mechanism triggers only when both visual flame cues (2+ detections in a 6-frame moving window) and the thermal threshold (> 90 °C) are violated. See [Design choice: why sensor fusion](#design-choice-why-sensor-fusion).
 
 2. **Safety interlock and alerts:**
-   - Instantly actuates an optocoupler-driven safety relay to cut laser machine power upon alarm.
+   - Instantly actuates an optocoupler-driven safety relay to open the laser's emergency-stop circuit upon alarm.
    - Triggers Pushover API HTTP alerts (`priority=2` emergency siren mode) directly over Wi-Fi to the employees' phones.
 
 3. **Remote diagnostics and fault handling:**
@@ -73,7 +73,7 @@ A colour-order detail matters here as well: `fmt2rgb888()` returns pixels in BGR
 | Dataset | 455 images: 200 with flames, 255 background (my own photos inside the laser cutter plus public flame images) |
 | Split | 406 train (180 flame / 226 background), 49 test (20 flame / 29 background) |
 | Result (int8 model, held-out test set) | Recall 0.94 · Precision 0.74 · F1 0.83 · Accuracy 81.82% (Edge Impulse FOMO metrics, counted per flame object, non-background class) |
-| In service | No false trips in almost a year of use on the laser cutter |
+| In service | No false trips since February 2026 on the laser cutter |
 
 The test set is small (49 images), so these numbers are indicative rather than definitive. The model is tuned towards recall: a missed fire is far worse than a false detection. The lower precision (0.74) is what the 2-of-6 frame vote and the thermal confirmation are there to absorb, and in real use they have kept the system free of false trips.
 
@@ -116,3 +116,9 @@ pio run                 # build
 pio run -t upload       # flash over USB
 pio device monitor      # serial monitor at 115200 baud
 ```
+
+---
+
+## Use of AI tools
+
+The hardware, PCB, dataset, model training and firmware were done by me, and the system was already working on the laser cutter before any AI assistance. Once the project already worked, I used an AI assistant (Claude) to clean up the repository for publication: removing dead code, translating comments and logs to English, and tidying this README.
