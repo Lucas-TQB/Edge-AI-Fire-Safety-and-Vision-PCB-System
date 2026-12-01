@@ -1,24 +1,15 @@
 #include "calibration.h"
 
-// Global thermal sensor objects and states definition
+// Global thermal sensor objects and state
 Adafruit_MLX90640 mlx;
-float frame[768]; 
+float frame[THERMAL_PIXEL_COUNT];
 float lastThermalTemperature = NAN;
 bool thermalSensorReady = false;
 uint32_t thermalReadFailures = 0;
-String thermalStatus = "initialisation";
+String thermalStatus = "initializing";
 String i2cDevices = "scan pending";
 
-// Thermal logging variables
-ThermalReading thermalLog[THERMAL_LOG_SIZE];
-int thermalLogIndex = 0;
-bool thermalLoggingActive = false;
-unsigned long thermalLoggingStartTime = 0;
-const unsigned long THERMAL_LOGGING_DURATION = 3000; // 3 seconds
-unsigned long lastThermalSampleTime = 0;
-const unsigned long THERMAL_SAMPLE_INTERVAL = 100;   // 100ms interval
-
-// External logger helper declaration
+// Logger defined in main.cpp (streams to the Netcat client)
 extern void logMessage(const char *fmt, ...);
 
 String scanI2CDevices(TwoWire &wire) {
@@ -46,7 +37,7 @@ bool initThermalSensor(uint8_t sdaPin, uint8_t sclPin) {
 
   thermalSensorReady = mlx.begin(MLX90640_I2CADDR_DEFAULT, &Wire);
   if (!thermalSensorReady) {
-    thermalStatus = "MLX90640 non detecte";
+    thermalStatus = "MLX90640 not detected";
     logMessage("MLX90640 not found!");
     return false;
   }
@@ -54,9 +45,21 @@ bool initThermalSensor(uint8_t sdaPin, uint8_t sclPin) {
   mlx.setMode(MLX90640_CHESS);
   mlx.setResolution(MLX90640_ADC_18BIT);
   mlx.setRefreshRate(MLX90640_8_HZ);
-  thermalStatus = "MLX90640 initialise";
+  thermalStatus = "MLX90640 initialized";
   logMessage("MLX90640 init OK");
   return true;
+}
+
+ThermalStats computeThermalStats(const float *pixels, size_t count) {
+  ThermalStats stats = {-INFINITY, INFINITY, 0.0f};
+  float sum = 0.0f;
+  for (size_t i = 0; i < count; i++) {
+    if (pixels[i] > stats.maxTemp) stats.maxTemp = pixels[i];
+    if (pixels[i] < stats.minTemp) stats.minTemp = pixels[i];
+    sum += pixels[i];
+  }
+  stats.avgTemp = count > 0 ? sum / (float)count : NAN;
+  return stats;
 }
 
 float maxTemperature() {
@@ -67,7 +70,7 @@ float maxTemperature() {
 
   if (mlx.getFrame(frame) != 0) {
     thermalReadFailures++;
-    thermalStatus = "lecture MLX90640 en echec";
+    thermalStatus = "MLX90640 read failed";
     if (thermalReadFailures == 1 || thermalReadFailures % 10 == 0) {
       logMessage("MLX90640 getFrame failed count=%lu", (unsigned long)thermalReadFailures);
     }
@@ -76,109 +79,15 @@ float maxTemperature() {
 
   thermalReadFailures = 0;
   const bool firstValidFrame = isnan(lastThermalTemperature);
-  thermalStatus = "lecture thermique OK";
+  thermalStatus = "thermal read OK";
 
-  float maxTemp = -100.0f;
-  float minTemp = 100.0f;
-  float sumTemp = 0.0f;
-  
-  for (int i = 0; i < 768; i++) {
-    if (frame[i] > maxTemp) maxTemp = frame[i];
-    if (frame[i] < minTemp) minTemp = frame[i];
-    sumTemp += frame[i];
-  }
-  
-  float avgTemp = sumTemp / 768.0f;
-  lastThermalTemperature = maxTemp;
+  const ThermalStats stats = computeThermalStats(frame, THERMAL_PIXEL_COUNT);
+  lastThermalTemperature = stats.maxTemp;
 
-  logMessage("thermal read: max=%.1f min=%.1f avg=%.1f", maxTemp, minTemp, avgTemp);
+  logMessage("thermal read: max=%.1f min=%.1f avg=%.1f", stats.maxTemp, stats.minTemp, stats.avgTemp);
 
-  if (thermalLoggingActive) {
-    recordThermalReading(maxTemp, minTemp, avgTemp);
-  }
-  
   if (firstValidFrame) {
-    logMessage("MLX90640 first valid frame max=%.1f C", maxTemp);
+    logMessage("MLX90640 first valid frame max=%.1f C", stats.maxTemp);
   }
-  return maxTemp;
-}
-
-void recordThermalReading(float maxTemp, float minTemp, float avgTemp) {
-  if (!thermalLoggingActive) return;
-
-  if (millis() - thermalLoggingStartTime > THERMAL_LOGGING_DURATION) {
-    thermalLoggingActive = false;
-    logMessage("Thermal logging stopped (duration expired)");
-    return;
-  }
-
-  if (millis() - lastThermalSampleTime < THERMAL_SAMPLE_INTERVAL) return;
-  lastThermalSampleTime = millis();
-
-  if (thermalLogIndex < THERMAL_LOG_SIZE) {
-    thermalLog[thermalLogIndex].timestamp = millis() - thermalLoggingStartTime;
-    thermalLog[thermalLogIndex].maxTemp = maxTemp;
-    thermalLog[thermalLogIndex].minTemp = minTemp;
-    thermalLog[thermalLogIndex].avgTemp = avgTemp;
-    thermalLogIndex++;
-  }
-}
-
-String getThermalLogJSON() {
-  String json = "[";
-  for (int i = 0; i < thermalLogIndex; i++) {
-    if (i > 0) json += ",";
-    json += "{\"t\":" + String(thermalLog[i].timestamp) + 
-            ",\"max\":" + String(thermalLog[i].maxTemp, 2) + 
-            ",\"min\":" + String(thermalLog[i].minTemp, 2) + 
-            ",\"avg\":" + String(thermalLog[i].avgTemp, 2) + "}";
-  }
-  json += "]";
-  return json;
-}
-
-void forceThermalSampling() {
-  if (!thermalLoggingActive) return;
-  if (millis() - lastThermalSampleTime < THERMAL_SAMPLE_INTERVAL) return;
-  
-  lastThermalSampleTime = millis();
-
-  if (!thermalSensorReady) {
-    logMessage("forceThermalSampling: sensor not ready");
-    return;
-  }
-
-  if (mlx.getFrame(frame) != 0) {
-    logMessage("forceThermalSampling: getFrame failed");
-    return;
-  }
-
-  float maxTemp = -100.0f, minTemp = 100.0f, sumTemp = 0.0f;
-  for (int i = 0; i < 768; i++) {
-    if (frame[i] > maxTemp) maxTemp = frame[i];
-    if (frame[i] < minTemp) minTemp = frame[i];
-    sumTemp += frame[i];
-  }
-  
-  float avgTemp = sumTemp / 768.0f;
-  recordThermalReading(maxTemp, minTemp, avgTemp);
-}
-
-String getThermalData() {
-  if (!thermalSensorReady) return "N/A";
-  if (isnan(lastThermalTemperature)) {
-    const float temp = maxTemperature();
-    if (!isnan(temp)) return String(temp, 1);
-  }
-  if (isnan(lastThermalTemperature)) return "N/A";
-  return String(lastThermalTemperature, 1);
-}
-
-String getThermalStatus() {
-  String status = thermalStatus;
-  status += " | I2C: ";
-  status += i2cDevices;
-  status += " | read failures: ";
-  status += String(thermalReadFailures);
-  return status;
+  return stats.maxTemp;
 }

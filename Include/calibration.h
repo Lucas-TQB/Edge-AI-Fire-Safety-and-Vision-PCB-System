@@ -4,36 +4,29 @@
 #include <Arduino.h>
 #include <Adafruit_MLX90640.h>
 
-// Global MLX90640 instance & frame buffer declarations
+// MLX90640: 32 x 24 pixel array
+#define THERMAL_PIXEL_COUNT 768
+
+// Global MLX90640 instance and frame buffer
 extern Adafruit_MLX90640 mlx;
-extern float frame[768];
+extern float frame[THERMAL_PIXEL_COUNT];
 extern float lastThermalTemperature;
 extern bool thermalSensorReady;
 extern uint32_t thermalReadFailures;
 extern String thermalStatus;
 extern String i2cDevices;
 
-// Thermal Logging Structure
-#define THERMAL_LOG_SIZE 100
-struct ThermalReading {
-  unsigned long timestamp;
+// Summary statistics of one thermal frame (degC)
+struct ThermalStats {
   float maxTemp;
   float minTemp;
   float avgTemp;
 };
 
-extern ThermalReading thermalLog[THERMAL_LOG_SIZE];
-extern int thermalLogIndex;
-extern bool thermalLoggingActive;
-
-// Function Declarations
+// Function declarations
 String scanI2CDevices(TwoWire &wire);
 bool initThermalSensor(uint8_t sdaPin, uint8_t sclPin);
+ThermalStats computeThermalStats(const float *pixels, size_t count);
 float maxTemperature();
-void recordThermalReading(float maxTemp, float minTemp, float avgTemp);
-String getThermalLogJSON();
-void forceThermalSampling();
-String getThermalData();
-String getThermalStatus();
 
 #endif // CALIBRATION_H

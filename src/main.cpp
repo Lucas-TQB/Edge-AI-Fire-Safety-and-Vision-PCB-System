@@ -1,29 +1,27 @@
 #include <Arduino.h>
-//PSRAM
+// PSRAM / FreeRTOS
 #include <esp_heap_caps.h>
 #include <esp_system.h>
 #include <stdarg.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
-// Caméra et Vision IA
+// Camera and vision AI (Edge Impulse FOMO model)
 #include <D_tection_feu_inferencing.h>
 #include <edge-impulse-sdk/dsp/image/image.hpp>
 #include <esp_camera.h>
 
-// Caméra Thermique
+// Thermal camera
 #include "calibration.h"
 #include <Adafruit_MLX90640.h>
 
 // WIFI
 #include <WiFi.h>
 #include <ArduinoOTA.h>
-#include <AsyncTCP.h>
-#include <ESPAsyncWebServer.h>
 
-// Alarme en cas de feu
+// Fire alarm (Pushover HTTP notification)
 #include <HTTPClient.h>
 
-// Setup Caméra Vision OV2640
+// OV2640 camera pinout (XIAO ESP32-S3 Sense)
 #define CAMERA_MODEL_XIAO_ESP32S3 // Has PSRAM
 
 #define PWDN_GPIO_NUM  -1
@@ -66,27 +64,28 @@ const unsigned long FIRE_ALERT_DURATION = 300000; // 5 minutes
 
 bool memoryLowWarning = false;
 unsigned long lastMemoryCheck = 0;
-const unsigned long MEMORY_CHECK_INTERVAL = 30000; // 30 secondes
+const unsigned long MEMORY_CHECK_INTERVAL = 30000; // 30 seconds
 
 int wifiReconnectAttempts = 0;
 const int MAX_WIFI_RECONNECT_ATTEMPTS = 5;
-unsigned long wifiReconnectDelay = 10000; // 10 secondes
+unsigned long wifiReconnectDelay = 10000; // 10 seconds
 
 #define SCORE_THRESHOLD  0.35f
 
-// caméra visible
+// Visible-light camera
 camera_config_t config;
 
 uint8_t* capture_buf;
 uint8_t* snapshot_buf;
 SemaphoreHandle_t cameraMutex = nullptr;
 
-// Setup Caméra Thermique PIM366
+// PIM366 (MLX90640) thermal camera
 #define SCL_PIN D5
 #define SDA_PIN D4
-float temp_threshold = 90.0;
+float temp_threshold = 90.0;          // degC, thermal confirmation threshold
+float current_max_temp = NAN;         // hottest MLX90640 pixel from the latest frame
 
-// Alarme en cas de feu
+// Fire alarm
 const int alertInterval = 5000; // 5 seconds
 const long maxAlertDuration = 1200000; // 20 minutes in milliseconds
 unsigned long lastAlertTime = 0;
@@ -101,7 +100,7 @@ const char* groupKey = "YOURGROUPKEY";
 #define BLUE_LED D7
 #define GREEN_LED D8
 
-// Mos
+// Optocoupler driving the safety relay
 #define RELAY_OPTO D0
 static const uint8_t RELAY_ALARM_ACTIVE_LEVEL = HIGH;
 static const uint8_t RELAY_ALARM_INACTIVE_LEVEL = LOW;
@@ -136,8 +135,6 @@ esp_reset_reason_t bootResetReason = ESP_RST_UNKNOWN;
 unsigned long lastStatusLog = 0;
 const unsigned long STATUS_LOG_INTERVAL = 1000;
 uint32_t cameraCaptureFailures = 0;
-uint32_t httpRootRequests = 0;
-uint32_t httpCameraRequests = 0;
 bool lowMemoryActive = false;
 unsigned long lowMemorySince = 0;
 const unsigned long LOW_MEMORY_RESTART_DELAY_MS = 15000;
@@ -203,10 +200,6 @@ void fireDetected();
 void detect_flame(ei_impulse_result_t result);
 int get_camera_data(size_t offset, size_t length, float *out_ptr);
 void triggerEmergencyShriek();
-String captureCameraImage();
-String generateHTML();
-String base64_encode(const uint8_t *data, size_t length);
-void setupWebServer();
 void logMessage(const char *fmt, ...);
 void logMemorySnapshot(const char *tag);
 void logPeriodicStatus();
@@ -215,14 +208,6 @@ void flushPendingFireAlertLog();
 const char *resetReasonToString(esp_reset_reason_t reason);
 void updateFireAlertTimeout();
 void setAlarmRelay(bool active, const char *reason);
-
-// web serveur
-AsyncWebServer server(80);
-String cameraHTML = "";
-String thermalHTML = "";
-unsigned long lastImageCapture = 0;
-const unsigned long IMAGE_CAPTURE_INTERVAL = 1000; // 1 seconde
-String currentImage = "";
 
 void logMessage(const char *fmt, ...) {
   if (!NETCAT_VERBOSE_LOGS) {
@@ -240,21 +225,20 @@ void logMessage(const char *fmt, ...) {
 
 void logMemorySnapshot(const char *tag) {
   logMessage(
-    "[%s] heap=%u internal=%u psram=%u largest_internal=%u largest_psram=%u image_len=%u",
+    "[%s] heap=%u internal=%u psram=%u largest_internal=%u largest_psram=%u",
     tag,
     (unsigned int)ESP.getFreeHeap(),
     (unsigned int)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
     (unsigned int)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
     (unsigned int)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
-    (unsigned int)heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM),
-    (unsigned int)currentImage.length()
+    (unsigned int)heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM)
   );
 }
 
 void sendFireAlertLog() {
-  ncLog.println("!! FEU DETECTE !!");
-  ncLog.println("alerte_feu");
-  ncLog.println("!! ARRET D'URGENCE DECLENCHE !!");
+  ncLog.println("!! FIRE DETECTED !!");
+  ncLog.println("fire_alert");
+  ncLog.println("!! EMERGENCY STOP TRIGGERED !!");
 }
 
 void flushPendingFireAlertLog() {
@@ -324,278 +308,6 @@ void logPeriodicStatus() {
   );
 }
 
-// Fonction pour capturer et convertir une image
-String captureCameraImage() {
-  // Si une image récente existe, la réutiliser
-  if (millis() - lastImageCapture < IMAGE_CAPTURE_INTERVAL && !currentImage.isEmpty()) {
-    logMessage(
-      "captureCameraImage: using cache age=%lu ms size=%u",
-      (unsigned long)(millis() - lastImageCapture),
-      (unsigned int)currentImage.length()
-    );
-    return currentImage;
-  }
-
-  if (cameraMutex == nullptr) {
-    logMessage("captureCameraImage: camera mutex not initialized");
-    return currentImage;
-  }
-
-  if (xSemaphoreTake(cameraMutex, pdMS_TO_TICKS(500)) != pdTRUE) {
-    logMessage("captureCameraImage: camera busy");
-    return currentImage;
-  }
-
-  logMemorySnapshot("capture-start");
-  camera_fb_t *fb = esp_camera_fb_get();
-  if (!fb) {
-    xSemaphoreGive(cameraMutex);
-    cameraCaptureFailures++;
-    logMessage("captureCameraImage: esp_camera_fb_get failed failures=%lu", (unsigned long)cameraCaptureFailures);
-    logMemorySnapshot("capture-failed");
-    return currentImage; // Retourner l'ancienne image si la capture échoue
-  }
-
-  logMessage(
-    "captureCameraImage: frame ok len=%u width=%u height=%u format=%d",
-    (unsigned int)fb->len,
-    (unsigned int)fb->width,
-    (unsigned int)fb->height,
-    (int)fb->format
-  );
-
-  // Convertir en base64
-  const size_t base64Length = ((fb->len + 2) / 3) * 4;
-  String imageBase64;
-  if (!imageBase64.reserve(base64Length + 32)) {
-    cameraCaptureFailures++;
-    logMessage("captureCameraImage: reserve failed requested=%u", (unsigned int)(base64Length + 32));
-    esp_camera_fb_return(fb);
-    xSemaphoreGive(cameraMutex);
-    logMemorySnapshot("capture-reserve-failed");
-    return currentImage;
-  }
-
-  imageBase64 = "data:image/jpeg;base64,";
-  imageBase64 += base64_encode(fb->buf, fb->len);
-  esp_camera_fb_return(fb);
-  xSemaphoreGive(cameraMutex);
-
-  // Mettre à jour l'image actuelle et le timestamp
-  currentImage = imageBase64;
-  lastImageCapture = millis();
-  logMessage("captureCameraImage: encoded image_len=%u", (unsigned int)currentImage.length());
-  logMemorySnapshot("capture-done");
-
-  return imageBase64;
-}
-
-
-// Fonction pour générer la page HTML
-String generateHTML() {
-  String html;
-
-  html.reserve(8192);
-  html += R"===(<!DOCTYPE html>
-<html>
-<head>
-  <meta charset="utf-8">
-  <title>ESP32 Camera Monitor</title>
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <style>
-    body { font-family: Arial, sans-serif; margin: 0; padding: 20px; background-color: #f0f0f0; }
-    .container { display: flex; flex-wrap: wrap; gap: 20px; }
-    .camera { flex: 1; min-width: 300px; background: white; padding: 10px; border-radius: 5px; }
-    .thermal { flex: 1; min-width: 300px; background: white; padding: 10px; border-radius: 5px; }
-    .debug { flex: 1; min-width: 300px; background: #fff3cd; padding: 10px; border-radius: 5px; }
-    img { display: block; width: 100%; height: auto; background: #ddd; }
-    .temp { font-size: 24px; color: #d32f2f; font-weight: bold; }
-    .status { font-size: 14px; color: #666; margin-top: 5px; }
-    button { padding: 10px 15px; margin: 5px; cursor: pointer; font-size: 14px; border-radius: 4px; border: 1px solid #ddd; background: #007bff; color: white; }
-    button:hover { background: #0056b3; }
-    button.stop { background: #dc3545; }
-    button.stop:hover { background: #c82333; }
-    #thermalLogData { font-size: 12px; font-family: monospace; max-height: 300px; overflow-y: auto; background: #f9f9f9; padding: 10px; border-radius: 4px; margin-top: 10px; }
-    .log-entry { margin: 2px 0; padding: 2px; }
-  </style>
-</head>
-<body>
-  <div class="container">
-    <div class="camera">
-      <h2>Camera Image</h2>
-      <img id="camera-image" alt="Camera Image">
-      <div id="camera-status" class="status">Chargement image...</div>
-    </div>
-    <div class="thermal">
-      <h2>Thermal Data</h2>
-      <div id="thermal-temp" class="temp">Temperature: )===";
-  html += getThermalData();
-  html += R"===( °C</div>
-      <div id="thermal-status" class="status">)===";
-  html += getThermalStatus();
-  html += R"===(</div>
-    </div>
-    <div class="debug">
-      <h2>Debug: Thermal Logging</h2>
-      <p>Mesures disponibles via le terminal ou Telnet. La page web ne lance plus de contrôles ou d’actualisations automatiques.</p>
-    </div>
-  </div>
-</body>
-</html>
-)===";
-  return html;
-}
-
-// Encodage base64 pour convertir les données de la caméra en chaîne de caractères pour l'affichage web
-String base64_encode(const uint8_t *data, size_t length) {
-  const char *base64_chars =
-    "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
-    "abcdefghijklmnopqrstuvwxyz"
-    "0123456789+/";
-
-  String ret;
-  ret.reserve(length * 2);
-
-  for (size_t i = 0; i < length; i += 3) {
-    uint32_t octet_a = i < length ? data[i] : 0;
-    uint32_t octet_b = i+1 < length ? data[i+1] : 0;
-    uint32_t octet_c = i+2 < length ? data[i+2] : 0;
-
-    uint32_t triple = (octet_a << 0x10) + (octet_b << 0x08) + octet_c;
-
-    ret += base64_chars[(triple >> 18) & 0x3F];
-    ret += base64_chars[(triple >> 12) & 0x3F];
-    ret += i+1 < length ? base64_chars[(triple >> 6) & 0x3F] : '=';
-    ret += i+2 < length ? base64_chars[(triple >> 0) & 0x3F] : '=';
-  }
-  return ret;
-}
-
-  // Check if logging duration has expired
-  if (millis() - thermalLoggingStartTime > THERMAL_LOGGING_DURATION) {
-    thermalLoggingActive = false;
-    logMessage("Thermal logging stopped (duration expired)");
-    return;
-  }
-
-  // Sample at regular intervals
-  if (millis() - lastThermalSampleTime < THERMAL_SAMPLE_INTERVAL) {
-    return;
-  }
-  lastThermalSampleTime = millis();
-
-  if (thermalLogIndex < THERMAL_LOG_SIZE) {
-    thermalLog[thermalLogIndex].timestamp = millis() - thermalLoggingStartTime;
-    thermalLog[thermalLogIndex].maxTemp = maxTemp;
-    thermalLog[thermalLogIndex].minTemp = minTemp;
-    thermalLog[thermalLogIndex].avgTemp = avgTemp;
-    thermalLogIndex++;
-  }
-
-
-
-  // Sample at regular intervals
-  if (millis() - lastThermalSampleTime < THERMAL_SAMPLE_INTERVAL) {
-    return;
-  }
-  lastThermalSampleTime = millis();
-
-  // Get fresh thermal data
-  if (!thermalSensorReady) {
-    logMessage("forceThermalSampling: sensor not ready");
-    return;
-  }
-
-  if (mlx.getFrame(frame) != 0) {
-    logMessage("forceThermalSampling: getFrame failed");
-    return; // Skip this sample if sensor fails
-  }
-
-  float maxTemp = -100.0f;
-  float minTemp = 100.0f;
-  float sumTemp = 0.0f;
-  
-  for (int i = 0; i < 768; i++) {
-    if (frame[i] > maxTemp) {
-      maxTemp = frame[i];
-    }
-    if (frame[i] < minTemp) {
-      minTemp = frame[i];
-    }
-    sumTemp += frame[i];
-  }
-  
-  float avgTemp = sumTemp / 768.0f;
-  recordThermalReading(maxTemp, minTemp, avgTemp);
-  
-  if (thermalLogIndex % 5 == 0) { // Log every 5 samples to avoid spam
-    logMessage("forceThermalSampling: recorded sample %d, max=%.1f°C", thermalLogIndex, maxTemp);
-  }
-
-
-// Fonction pour configurer le serveur web
-void setupWebServer() {
-  // Route pour la page principale
-  server.on("/", HTTP_GET, [](AsyncWebServerRequest *request){
-    httpRootRequests++;
-    logMessage("HTTP GET / count=%lu", (unsigned long)httpRootRequests);
-    request->send(200, "text/html; charset=utf-8", generateHTML());
-  });
-
-  // Route pour l'image de la caméra
-  server.on("/camera", HTTP_GET, [](AsyncWebServerRequest *request){
-    httpCameraRequests++;
-    logMessage("HTTP GET /camera count=%lu", (unsigned long)httpCameraRequests);
-    String image = captureCameraImage();
-    if (image.length() > 0) {
-      request->send(200, "text/plain", image);
-    } else {
-      request->send(500, "text/plain", "Failed to capture image");
-    }
-  });
-
-  // Route pour démarrer l'enregistrement thermique
-  server.on("/thermal/start", HTTP_GET, [](AsyncWebServerRequest *request){
-    thermalLoggingActive = true;
-    thermalLoggingStartTime = millis();
-    lastThermalSampleTime = millis();
-    thermalLogIndex = 0;
-    logMessage("Thermal logging started");
-    request->send(200, "text/plain", "Thermal logging started");
-  });
-
-  // Route pour arrêter l'enregistrement thermique
-  server.on("/thermal/stop", HTTP_GET, [](AsyncWebServerRequest *request){
-    thermalLoggingActive = false;
-    logMessage("Thermal logging stopped manually, recorded %d samples", thermalLogIndex);
-    request->send(200, "text/plain", "Thermal logging stopped");
-  });
-
-  // Route pour obtenir les données thermiques enregistrées
-  server.on("/thermal/log", HTTP_GET, [](AsyncWebServerRequest *request){
-    String json = getThermalLogJSON();
-    request->send(200, "application/json", json);
-  });
-
-  // Route pour obtenir le statut de l'enregistrement
-  server.on("/thermal/status", HTTP_GET, [](AsyncWebServerRequest *request){
-    String status = "{\"logging\":" + String(thermalLoggingActive ? "true" : "false") + 
-                    ",\"samples\":" + String(thermalLogIndex) + "}";
-    request->send(200, "application/json", status);
-  });
-
-  // Route pour les données thermiques
-  server.on("/thermal", HTTP_GET, [](AsyncWebServerRequest *request){
-    String temp = getThermalData();
-    request->send(200, "text/plain", temp);
-  });
-
-  // Démarrer le serveur
-  server.begin();
-  logMessage("HTTP server started");
-}
-
-
 void setup() {
   // put your setup code here, to run once:
 
@@ -610,7 +322,7 @@ void setup() {
   logMessage("PSRAM found=%d size=%u", psramFound() ? 1 : 0, (unsigned int)ESP.getPsramSize());
   logMemorySnapshot("boot");
 
-  //LEDs et Optocoupleur 
+  // LEDs and optocoupler
   pinMode(RED_LED, OUTPUT);
   pinMode(BLUE_LED, OUTPUT);
   pinMode(GREEN_LED, OUTPUT);
@@ -657,11 +369,8 @@ void setup() {
   logMessage("Camera init OK");
   logMessage("Camera config width=%u height=%u jpeg_quality=%d fb_count=%d", CAMERA_FRAME_WIDTH, CAMERA_FRAME_HEIGHT, config.jpeg_quality, config.fb_count);
 
-  // Setup du buffer pour envoyer les données de la caméra à l'IA
-//   capture_buf = (uint8_t*)ps_malloc(EI_CLASSIFIER_INPUT_WIDTH * EI_CLASSIFIER_INPUT_HEIGHT * 3);
-//   snapshot_buf = (uint8_t*)ps_malloc(EI_CLASSIFIER_INPUT_WIDTH * EI_CLASSIFIER_INPUT_HEIGHT * 3);
-
-  // Utilise heap_caps_malloc pour un contrôle total sur l'alignement
+  // RGB888 buffers for the AI pipeline, allocated in PSRAM:
+  // capture_buf holds the full decoded QVGA frame, snapshot_buf the 240x240 model input.
   capture_buf = (uint8_t*)heap_caps_malloc(CAMERA_FRAME_WIDTH * CAMERA_FRAME_HEIGHT * 3, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
   snapshot_buf = (uint8_t*)heap_caps_malloc(EI_CLASSIFIER_INPUT_WIDTH * EI_CLASSIFIER_INPUT_HEIGHT * 3, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
 
@@ -690,7 +399,6 @@ void setup() {
   connectToWiFi();
   if (WiFi.status() == WL_CONNECTED) {
     setupOTA();
-    // No web server: only Telnet logging is enabled.
   }
 
   // Start Netcat Server
@@ -705,7 +413,7 @@ void checkMemory() {
     size_t freeSPIRAM = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
     size_t freeInternal = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
 
-    Serial.print("Mémoire libre: SPIRAM=");
+    Serial.print("Free memory: SPIRAM=");
     Serial.print(freeSPIRAM);
     Serial.print("B, Internal=");
     Serial.print(freeInternal);
@@ -713,14 +421,14 @@ void checkMemory() {
 
     if (freeSPIRAM < 100000 && !memoryLowWarning) {
         memoryLowWarning = true;
-        Serial.println("!! AVERTISSEMENT: Mémoire faible !!");
+        Serial.println("!! WARNING: low memory !!");
         if (NETCAT_VERBOSE_LOGS) {
-            ncLog.println("!! AVERTISSEMENT: Mémoire faible !!");
+            ncLog.println("!! WARNING: low memory !!");
         }
     }
     else if (freeSPIRAM > 150000 && memoryLowWarning) {
         memoryLowWarning = false;
-        Serial.println("Mémoire revenue à un niveau normal");
+        Serial.println("Memory back to normal level");
     }
 
     logMemorySnapshot("checkMemory");
@@ -736,11 +444,6 @@ void loop() {
           lowMemorySince = millis();
           logMessage("LOW MEMORY detected, entering protection mode");
           logMemorySnapshot("low-memory-enter");
-      }
-
-      if (!currentImage.isEmpty()) {
-          currentImage = "";
-          logMessage("LOW MEMORY: cleared cached image");
       }
 
       if (millis() - lowMemorySince > LOW_MEMORY_RESTART_DELAY_MS) {
@@ -803,7 +506,7 @@ void loop() {
       cameraCaptureFailures++;
       logMessage("loop capture failed failures=%lu", (unsigned long)cameraCaptureFailures);
       logMemorySnapshot("loop-capture-failed");
-      // Essayer de réinitialiser la caméra
+      // Try to recover by re-initialising the camera driver
       esp_camera_deinit();
       if (esp_camera_init(&config) != ESP_OK) {
           logMessage("Failed to reinitialize camera");
@@ -844,7 +547,7 @@ void loop() {
     return;
   }
 
-  // 3. Envoyer les données à l'IA
+  // 3. Feed the resized frame to the classifier
   ei::signal_t signal;
   signal.total_length = EI_CLASSIFIER_INPUT_WIDTH * EI_CLASSIFIER_INPUT_HEIGHT;
   signal.get_data = &get_camera_data;
@@ -874,14 +577,14 @@ void loop() {
     if (flame_detections[i]) { flame_count++; }
   }
 
-  // Check if safety mechanism should be acitvated
-  if (flame_count >= 2 && !isnan(current_max_temp) && current_max_temp > temp_threshold) { 
+  // 6. Sensor fusion: trip only if the camera saw a flame in >= 2 of the last
+  //    6 frames AND the MLX90640 hottest pixel exceeds the thermal threshold.
+  //    The vote rejects single-frame false positives (laser glare, reflections);
+  //    the thermal check rejects bright-but-cold sources the camera can mistake for fire.
+  if (flame_count >= 2 && !isnan(current_max_temp) && current_max_temp > temp_threshold) {
       flame_count = 0;
-      fireDetected(); // Trigger alarm if 2 out of the last 6 frames detected a flame and the temperature recorded exceeds the threshold.
-  } 
-
-//   triggerEmergencyShriek();
-
+      fireDetected();
+  }
 }
 
 // put function definitions here:
@@ -1006,7 +709,7 @@ void ensureWiFiConnection() {
 
     if (wifiReconnectAttempts >= MAX_WIFI_RECONNECT_ATTEMPTS) {
         Serial.println("Max WiFi reconnect attempts reached, waiting longer...");
-        wifiReconnectDelay = min(wifiReconnectDelay * 2, 60000UL); // Double le délai, max 60s
+        wifiReconnectDelay = min(wifiReconnectDelay * 2, 60000UL); // Double the delay, capped at 60 s
     }
 
     WiFi.disconnect();
@@ -1037,7 +740,7 @@ const char *otaErrorToString(ota_error_t error) {
   }
 }
 
-// Handler détection de feu
+// Fire detection handler
 
 void fireDetected() {
     if (!fireAlertActive) {
@@ -1046,18 +749,18 @@ void fireDetected() {
         fireStartTime = fireAlertStartTime;
         lastAlertTime = 0;
 
-        // Activer la sirène via relais
+        // Open the laser's emergency-stop loop via the safety relay
         setAlarmRelay(true, "fire-detected");
         digitalWrite(RED_LED, HIGH);
         digitalWrite(GREEN_LED, LOW);
 
-        Serial.println("!! FEU DETECTE !!");
-        Serial.println("!! ARRET D'URGENCE DECLENCHE !!");
+        Serial.println("!! FIRE DETECTED !!");
+        Serial.println("!! EMERGENCY STOP TRIGGERED !!");
         fireAlertLogPending = true;
         flushPendingFireAlertLog();
     }
 
-    // Envoyer notification Pushover
+    // Send Pushover notification
     triggerEmergencyShriek();
 }
 
@@ -1071,14 +774,14 @@ void updateFireAlertTimeout() {
         setAlarmRelay(false, "fire-alert-timeout");
         digitalWrite(RED_LED, LOW);
         digitalWrite(GREEN_LED, HIGH);
-        Serial.println("Alerte terminée (durée maximale atteinte)");
+        Serial.println("Alert ended (maximum duration reached)");
         if (NETCAT_VERBOSE_LOGS) {
-            ncLog.println("Alerte terminée (durée maximale atteinte)");
+            ncLog.println("Alert ended (maximum duration reached)");
         }
     }
 }
 
-// Setup Caméra et IA
+// Camera -> Edge Impulse signal callback
 
 int get_camera_data(size_t offset, size_t length, float *out_ptr) {
     // We point to the snapshot_buf where the resized image lives
@@ -1087,8 +790,10 @@ int get_camera_data(size_t offset, size_t length, float *out_ptr) {
     size_t out_ptr_ix = 0;
 
     while (pixels_left != 0) {
-        // fmt2rgb888 can return BGR byte order on ESP32 camera JPEG frames.
-        // Edge Impulse expects packed RGB values.
+        // fmt2rgb888() writes pixels in BGR byte order on the ESP32 camera driver,
+        // while Edge Impulse expects each pixel packed as 0xRRGGBB. Without this
+        // swap, red/orange flames would reach the model as blue.
+        // Byte 2 is therefore R, byte 1 G, byte 0 B.
         out_ptr[out_ptr_ix] = (snapshot_buf[pixel_ix + 2] << 16) |
                               (snapshot_buf[pixel_ix + 1] << 8) | snapshot_buf[pixel_ix + 0];
 
@@ -1138,7 +843,7 @@ void detect_flame(ei_impulse_result_t result) {
   }
 }
 
-// Alarme en cas de feu
+// Fire alarm
 
 void triggerEmergencyShriek() {
     unsigned long now = millis();
@@ -1158,7 +863,7 @@ void triggerEmergencyShriek() {
         // sound=siren: The specific fire alarm sound
         String httpRequestData = "token=" + String(apiToken) + 
                                  "&user=" + String(groupKey) + 
-                                 "&message=!!! FEU DETECTÉ !!! Vérifier la Machine Laser." +
+                                 "&message=!!! FIRE DETECTED !!! Check the laser cutter." +
                                  "&priority=2&retry=30&expire=1200&sound=siren";
 
         int httpResponseCode = http.POST(httpRequestData);

@@ -2,4 +2,7 @@
 build/
 *.tmp
 .vscode/
+
+# macOS Finder metadata
 .DS_Store
+**/.DS_Store
