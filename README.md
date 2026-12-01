@@ -83,7 +83,7 @@ The test set is small (49 images), so these numbers are indicative rather than d
 
 | | | | |
 |---|---|---|---|
-| ![Lighter flame, close-up](dataset_samples/flame_lighter_closeup.jpg) | ![Lighter flame inside the cutter](dataset_samples/flame_lighter_inside_cutter.jpg) | ![Flame on the laser bed](dataset_samples/flame_laser_bed.jpg) | ![Flame near the cutting head](dataset_samples/flame_laser_cutting_head.jpg) |
+| ![Lighter flame, close-up](dataset_samples/flame_lighter_closeup.jpg) | ![Lighter flame inside the cutter](dataset_samples/flame_lighter_inside_cutter.jpg) | ![Laser bed, background sample](dataset_samples/background_laser_bed.jpg) | ![Flame near the cutting head](dataset_samples/flame_laser_cutting_head.jpg) |
 
 **What I did vs. what Edge Impulse provided**
 
