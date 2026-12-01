@@ -90,7 +90,6 @@ const int alertInterval = 5000; // 5 seconds
 const long maxAlertDuration = 1200000; // 20 minutes in milliseconds
 unsigned long lastAlertTime = 0;
 unsigned long fireStartTime = 0;
-bool alertActive = false;
 const char* apiToken = "YOURAPITOKEN"; 
 const char* groupKey = "YOURGROUPKEY";
 
@@ -123,7 +122,6 @@ const uint16_t otaPort = 3232;
 const uint16_t logPort = 2013;        // Set your desired port here
 static const bool NETCAT_VERBOSE_LOGS = false;
 const unsigned long wifiConnectTimeoutMs = 15000;
-const unsigned long wifiReconnectIntervalMs = 10000;
 const unsigned long otaGracePeriodMs = 15000;
 bool otaInProgress = false;
 bool otaConfigured = false;
